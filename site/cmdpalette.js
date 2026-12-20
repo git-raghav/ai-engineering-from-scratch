@@ -34,10 +34,15 @@
     return typeof entry === 'string' ? entry : entry && entry.path ? entry.path : '';
   }
 
+  function lessonDestination(lessonPath, query) {
+    var lessonUrl = typeof window === 'undefined' ? require('./progress.js').lessonUrl : window.AIFSLessonUrl;
+    if (!lessonUrl) return 'lesson.html?' + new URLSearchParams(Object.assign({ path: lessonPath }, query));
+    return lessonUrl(lessonPath, query);
+  }
+
   function learningPathDestination(lessonPath, learningPathId) {
     if (!lessonPath || !learningPathId) return '';
-    return 'lesson?path=' + encodeURIComponent(lessonPath) +
-      '&learningPath=' + encodeURIComponent(learningPathId);
+    return lessonDestination(lessonPath, { learningPath: learningPathId });
   }
 
   function resultIndexForEnter(activeIndex, resultCount) {
@@ -114,7 +119,7 @@
         for (var j = 0; j < phase.lessons.length; j++) {
           var lesson = phase.lessons[j];
 
-          // Extract the phases/…/… path used for lesson?path=
+          // Extract the phases/…/… path the lesson reader is addressed by
           var lessonPath = '';
           if (lesson.url) {
             var m = lesson.url.match(/(phases\/[^/?#]+\/[^/?#]+)/);
@@ -242,7 +247,8 @@
     if (!_isOpen) return;
     var input = _inputEl();
     var query = input ? input.value.trim() : '';
-    renderResults(query ? search(query) : []);
+    renderResults(query ? search(query) : [], true);
+    searchPages(query);
   }
 
   // ── Scoring ──────────────────────────────────────────────────────────
@@ -400,7 +406,7 @@
             '<line x1="21" y1="21" x2="16.65" y2="16.65"/>' +
           '</svg>' +
           '<input class="cp-input" id="cpInput" type="search"' +
-          ' placeholder="Search paths, lessons, and glossary…"' +
+          ' placeholder="Search the course…"' +
           ' autocomplete="off" autocorrect="off"' +
           ' autocapitalize="off" spellcheck="false"' +
           ' role="combobox" aria-label="Search" aria-autocomplete="list"' +
@@ -465,6 +471,7 @@
 
     createPaletteDOM();
     document.body.setAttribute(BODY_ATTR, '');
+    try { document.dispatchEvent(new CustomEvent('aifs:overlayopen', { detail: { source: 'palette' } })); } catch (_) {}
 
     var pal = _palEl();
     if (pal) {
@@ -480,7 +487,20 @@
       input.focus();
       var q = input.value.trim();
       renderResults(q ? search(q) : []);
+      searchPages(q);
     }
+  }
+
+  function _focusable(el) {
+    return !!(el && typeof el.focus === 'function' && el.isConnected && el.getClientRects && el.getClientRects().length);
+  }
+
+  function _visibleTrigger() {
+    var candidates = document.querySelectorAll('[data-cmd-palette], .header-menu-toggle');
+    for (var i = 0; i < candidates.length; i++) {
+      if (_focusable(candidates[i])) return candidates[i];
+    }
+    return null;
   }
 
   function close() {
@@ -501,50 +521,37 @@
 
     // Return focus to wherever the user was before
     try {
-      if (_prevFocus && typeof _prevFocus.focus === 'function') {
-        _prevFocus.focus();
-      }
+      var target = _focusable(_prevFocus) ? _prevFocus : _visibleTrigger();
+      if (target) target.focus();
     } catch (_) { /* element may have been removed from DOM */ }
     _prevFocus = null;
   }
 
   // ── Render results ───────────────────────────────────────────────────
-  function renderResults(results) {
+  function renderResults(results, keepActive, finished) {
     var list = _listEl();
     if (!list) return;
+    var previous = keepActive && _activeIdx >= 0 ? list.querySelectorAll('.cp-item')[_activeIdx] : null;
+    var previousHref = previous ? previous.getAttribute('data-href') : '';
 
     var query = (_inputEl() ? _inputEl().value : '').trim();
 
     if (!query) {
-      var inventory = buildIndex();
-      var lessonCount = inventory.filter(function (item) { return item.kind === 'lesson'; }).length;
-      var certificationLessonCount = inventory.filter(function (item) { return item.kind === 'certification-lesson'; }).length;
-      var learningPathCount = inventory.filter(function (item) { return item.kind === 'learning-path'; }).length;
-      var artifactCount = inventory.filter(function (item) { return item.kind === 'artifact'; }).length;
-      var glossaryCount = inventory.filter(function (item) { return item.kind === 'glossary'; }).length;
-      var inventoryParts = [countLabel(lessonCount, 'lesson', 'lessons')];
-      if (learningPathCount) {
-        inventoryParts.push(countLabel(learningPathCount, 'focused learning path', 'focused learning paths'));
-      }
-      if (certificationLessonCount) {
-        inventoryParts.push(countLabel(certificationLessonCount, 'certification lesson', 'certification lessons'));
-      }
-      inventoryParts.push(countLabel(artifactCount, 'output', 'outputs'));
-      inventoryParts.push(countLabel(glossaryCount, 'glossary term', 'glossary terms'));
-      list.innerHTML =
-        '<li class="cp-empty" role="option" aria-disabled="true">' +
-        'Search ' + inventoryParts.slice(0, -1).join(', ') + ', and ' +
-        inventoryParts[inventoryParts.length - 1] +
-        '</li>';
-      _activeIdx = -1;
-      _clearActiveDescendant();
-      return;
+      results = [
+        { name: 'Explore the lesson catalog', url: 'catalog.html', pageType: 'Learn' },
+        { name: 'Choose a learning path', url: 'learning-paths.html', pageType: 'Plan' },
+        { name: 'Solve a Python problem', url: '/practice', pageType: 'Practice' },
+        { name: 'Build a project', url: 'projects.html', pageType: 'Build' },
+        { name: 'Prepare for an interview', url: '/interviews', pageType: 'Review' },
+        { name: 'Find a glossary term', url: 'glossary.html', pageType: 'Reference' },
+        { name: 'Open my highlights', url: 'highlights.html', pageType: 'Saved' }
+      ].map(function (item) { return Object.assign({ kind: 'page' }, item); });
     }
 
     if (results.length === 0) {
       list.innerHTML =
         '<li class="cp-empty" role="option" aria-disabled="true">' +
-        'No results for <em>' + escHtml(query) + '</em>' +
+        (finished ? 'No results for <em>' + escHtml(query) + '</em>' : 'Searching the course…') +
         '</li>';
       _activeIdx = -1;
       _clearActiveDescendant();
@@ -565,11 +572,11 @@
       } else if (r.kind === 'lesson') {
         // Prefer the in-site reader; fall back to GitHub URL
         dest = r.lessonPath
-          ? 'lesson?path=' + encodeURIComponent(r.lessonPath)
+          ? lessonDestination(r.lessonPath)
           : r.url;
         chip = lessonChip(r);
       } else if (r.kind === 'certification-lesson') {
-        dest = 'lesson?path=' + encodeURIComponent(r.lessonPath);
+        dest = lessonDestination(r.lessonPath);
         chip = 'Certification';
         chipClass += ' cp-item-chip--alt';
       } else if (r.kind === 'certification-track') {
@@ -583,7 +590,7 @@
       } else if (r.kind === 'artifact') {
         // Jump to the lesson that produced this artifact
         dest = r.lessonPath
-          ? 'lesson?path=' + encodeURIComponent(r.lessonPath)
+          ? lessonDestination(r.lessonPath)
           : ('https://github.com/rohitg00/ai-engineering-from-scratch/tree/main/' + r.file);
         var ak = (r.artKind || 'artifact');
         chip = ak.charAt(0).toUpperCase() + ak.slice(1);
@@ -646,6 +653,14 @@
       items[j].addEventListener('click',     _onItemClick);
       items[j].addEventListener('mousemove', _onItemMouseMove);
     }
+    if (!previousHref) return;
+    for (var k = 0; k < items.length; k++) {
+      if (items[k].getAttribute('data-href') === previousHref) {
+        _activeIdx = k;
+        _updateActive(items);
+        return;
+      }
+    }
   }
 
   function loadPagefind() {
@@ -655,7 +670,10 @@
           pagefind.init();
           return pagefind;
         });
-      }).catch(function () { return null; });
+      }).catch(function () {
+        _pagefind = null;
+        return null;
+      });
     }
     return _pagefind;
   }
@@ -681,15 +699,9 @@
     return parts;
   }
 
-  function lessonPathFromUrl(url) {
-    var match = /^\/?lesson(?:\.html)?\?(?:[^#]*&)?path=([^&#]+)/.exec(String(url || ''));
-    if (!match) return '';
-    try {
-      var value = decodeURIComponent(match[1]);
-      return /^phases\/[^/?#]+\/[^/?#]+$/.test(value) ? value : '';
-    } catch (_) {
-      return '';
-    }
+  function lessonPathOf(data) {
+    var value = String(data && data.meta && data.meta.path || '');
+    return /^phases\/[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/.test(value) ? value : '';
   }
 
   function pageItem(data) {
@@ -702,7 +714,7 @@
       url: data.url,
       pageType: pageType
     };
-    var lessonPath = pageType === 'Lesson' ? lessonPathFromUrl(data.url) : '';
+    var lessonPath = pageType === 'Lesson' ? lessonPathOf(data) : '';
     if (lessonPath) {
       item.kind = 'lesson';
       item.lessonPath = lessonPath;
@@ -749,7 +761,10 @@
   function searchPages(query) {
     _pageQuery = query;
     if (!query.trim()) return;
-    function isCurrent() { return _pageQuery === query; }
+    function isCurrent() { return _pageQuery === query && _isOpen; }
+    function finishEmptySearch() {
+      if (isCurrent() && !_listEl().querySelector('.cp-item')) renderResults([], false, true);
+    }
     loadPagefind().then(function (pagefind) {
       if (!pagefind || !isCurrent()) return null;
       return pagefind.debouncedSearch(query, {}, 160);
@@ -760,9 +775,10 @@
         return { local: local, pages: pages };
       });
     }).then(function (merged) {
-      if (!merged || !merged.pages.length || !isCurrent() || !_isOpen) return;
-      renderResults(mergePages(merged.local, merged.pages, PAGE_RESULTS));
-    }).catch(function () {});
+      if (!isCurrent()) return;
+      if (!merged || !merged.pages.length) return finishEmptySearch();
+      renderResults(mergePages(merged.local, merged.pages, PAGE_RESULTS), true);
+    }).catch(finishEmptySearch);
   }
 
   // ── Event handlers ───────────────────────────────────────────────────
@@ -789,7 +805,7 @@
       case 'ArrowUp':
         e.preventDefault();
         if (!count) return;
-        _activeIdx = (_activeIdx - 1 + count) % count;
+        _activeIdx = _activeIdx < 0 ? count - 1 : (_activeIdx - 1 + count) % count;
         _updateActive(items);
         break;
 
@@ -805,6 +821,7 @@
   }
 
   function _onDialogKeyDown(e) {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -864,6 +881,15 @@
   }
 
   // ── Global keyboard shortcut (Cmd/Ctrl+K) ────────────────────────────
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('keydown', function (e) {
+      if (!_isOpen || e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      close();
+    }, true);
+  }
+
   if (typeof document !== 'undefined') {
     document.addEventListener('keydown', function (e) {
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
@@ -929,7 +955,7 @@
       resultIndexForEnter: resultIndexForEnter,
       mergePages: mergePages,
       pageItem: pageItem,
-      lessonPathFromUrl: lessonPathFromUrl,
+      lessonPathOf: lessonPathOf,
       lessonChip: lessonChip,
       lessonMeta: lessonMeta,
       loadPageBatches: loadPageBatches,
